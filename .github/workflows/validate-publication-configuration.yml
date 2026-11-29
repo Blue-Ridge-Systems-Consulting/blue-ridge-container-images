@@ -6,6 +6,8 @@ on:
       - '.github/workflows/**'
       - 'README.md'
       - 'tests/**'
+      - 'scripts/reo-image-sources.sh'
+      - 'scripts/sign-reo-images.sh'
   workflow_dispatch:
 
 permissions:
