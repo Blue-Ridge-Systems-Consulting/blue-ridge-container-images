@@ -9,14 +9,13 @@ on:
         default: localhost/reo-ai:fedora44-20260915,localhost/ray-tools:ui-parity-20261020
         type: string
       publish:
-        description: Push the selected images to GHCR (leave unchecked to validate only)
+        description: Push, sign, and promote selected images on main (leave unchecked to validate only)
         required: true
         default: false
         type: boolean
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: publish-reo-laptop-containers
@@ -27,8 +26,19 @@ jobs:
     name: Publish selected Reo Laptop images
     runs-on: [self-hosted, Linux, X64, reo-fedora45-images]
     timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
 
     steps:
+      - name: Require the trusted publication ref
+        if: ${{ inputs.publish }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == Blue-Ridge-Systems-Consulting/blue-ridge-container-images &&
+             "$GITHUB_REF" == refs/heads/main ]]
+
       - name: Check out the image gateway client
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -53,29 +63,13 @@ jobs:
           SOURCE_IMAGES: ${{ inputs.source_images }}
         run: |
           set -euo pipefail
-          IFS=',' read -r -a images <<< "$SOURCE_IMAGES"
-          ((${#images[@]} > 0)) || { echo 'No images were selected.' >&2; exit 1; }
-
+          sources="$(bash scripts/reo-image-sources.sh)"
           : > "$RUNNER_TEMP/images.tsv"
-          declare -A seen=()
-          for source in "${images[@]}"; do
-            source="${source//[[:space:]]/}"
-            [[ "$source" =~ ^localhost/(reo-ai|ray-tools|olmoai|apertusai):[A-Za-z0-9._-]+$ ]] || {
-              echo "Unsupported source image: $source" >&2
-              echo 'Only localhost/reo-ai, localhost/ray-tools, localhost/olmoai, and localhost/apertusai are allowed.' >&2
-              exit 1
-            }
-            source_name="${BASH_REMATCH[1]}"
-            case "$source_name" in
-              ray-tools) name="reo-tools" ;;
-              *) name="$source_name" ;;
-            esac
-            [[ -z "${seen[$name]:-}" ]] || { echo "Duplicate image: $name" >&2; exit 1; }
-            seen[$name]=1
+          while IFS=$'\t' read -r name source; do
             bash scripts/reo-image-host-podman.sh image exists "$source" || { echo "Local image not found: $source" >&2; exit 1; }
             image_id="$(bash scripts/reo-image-host-podman.sh image inspect --format '{{.Id}}' "$source")"
             printf '%s\t%s\t%s\n' "$name" "$source" "$image_id" | tee -a "$RUNNER_TEMP/images.tsv"
-          done
+          done <<< "$sources"
 
       - name: Show planned publication
         shell: bash
@@ -95,17 +89,14 @@ jobs:
           set -euo pipefail
           printf '%s' "$GHCR_TOKEN" | bash scripts/reo-image-host-podman.sh login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
 
-      - name: Tag and publish selected images
+      - name: Push run-specific image tags to GHCR
         if: ${{ inputs.publish }}
         shell: bash
         run: |
           set -euo pipefail
           while IFS=$'\t' read -r name source image_id; do
-            stable="ghcr.io/blue-ridge-systems-consulting/$name:blue-ridge-public"
             immutable="ghcr.io/blue-ridge-systems-consulting/$name:reo-laptop-${GITHUB_RUN_ID}"
-            bash scripts/reo-image-host-podman.sh tag "$source" "$stable"
             bash scripts/reo-image-host-podman.sh tag "$source" "$immutable"
-            bash scripts/reo-image-host-podman.sh push "$stable"
             bash scripts/reo-image-host-podman.sh push "$immutable"
           done < "$RUNNER_TEMP/images.tsv"
 
@@ -114,14 +105,77 @@ jobs:
         shell: bash
         run: bash scripts/reo-image-host-podman.sh logout ghcr.io || true
 
-      - name: Verify anonymous public pulls
-        if: ${{ inputs.publish }}
+      - name: Remove the temporary gateway credential
+        if: ${{ always() }}
         shell: bash
         run: |
+          if [[ -n "${REO_IMAGE_HOST_KEY_FILE:-}" ]]; then
+            rm -f -- "$REO_IMAGE_HOST_KEY_FILE"
+          fi
+
+  sign-and-promote:
+    name: Sign GHCR digests and promote signed images
+    needs: publish
+    if: ${{ inputs.publish && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - name: Check out signing script from the publication ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Install Skopeo
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends skopeo
+
+      - name: Sign, verify, and promote by digest
+        env:
+          SOURCE_IMAGES: ${{ inputs.source_images }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: bash scripts/sign-reo-images.sh
+
+  verify-public-pulls:
+    name: Verify anonymous pulls of signed public images
+    needs: sign-and-promote
+    runs-on: [self-hosted, Linux, X64, reo-fedora45-images]
+    timeout-minutes: 45
+    steps:
+      - name: Check out the image gateway client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Prepare the scoped image gateway credential
+        shell: bash
+        env:
+          REO_IMAGE_HOST_SSH_KEY: ${{ secrets.REO_IMAGE_HOST_SSH_KEY }}
+        run: |
           set -euo pipefail
-          while IFS=$'\t' read -r name source image_id; do
+          umask 077
+          test -n "$REO_IMAGE_HOST_SSH_KEY"
+          key_file="$(mktemp "$RUNNER_TEMP/reo-image-host.XXXXXXXX")"
+          printf '%s\n' "$REO_IMAGE_HOST_SSH_KEY" > "$key_file"
+          printf 'REO_IMAGE_HOST_KEY_FILE=%s\n' "$key_file" >> "$GITHUB_ENV"
+
+      - name: Verify anonymous public pulls
+        shell: bash
+        env:
+          SOURCE_IMAGES: ${{ inputs.source_images }}
+        run: |
+          set -euo pipefail
+          sources="$(bash scripts/reo-image-sources.sh)"
+          while IFS=$'\t' read -r name _; do
             bash scripts/reo-image-host-podman.sh pull --quiet "ghcr.io/blue-ridge-systems-consulting/$name:blue-ridge-public"
-          done < "$RUNNER_TEMP/images.tsv"
+          done <<< "$sources"
 
       - name: Remove the temporary gateway credential
         if: ${{ always() }}

@@ -21,6 +21,23 @@ Each image uses the `blue-ridge-public` tag.
 
 The packages must be publicly visible on GitHub before anonymous pulls will succeed.
 
+## Verify image signatures
+
+The publisher signs new image digests with Sigstore from the GitHub Actions
+workflow on `main`. It verifies each signature before promoting the digest to
+`blue-ridge-public`. Tags published before this signing workflow may have no
+signature.
+
+With Cosign v3 installed, verify an image from the package list. Substitute
+an image digest for the tag when verifying a pinned deployment.
+
+```sh
+cosign verify \
+  --certificate-identity 'https://github.com/Blue-Ridge-Systems-Consulting/blue-ridge-container-images/.github/workflows/publish-reo-laptop-containers.yml@refs/heads/main' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+  ghcr.io/blue-ridge-systems-consulting/reo-ai:blue-ridge-public
+```
+
 ## Use responsibly
 
 - Review image metadata, included software, and applicable upstream licenses before use.
