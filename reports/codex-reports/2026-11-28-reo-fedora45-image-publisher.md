@@ -16,3 +16,9 @@ permission.
 Local configuration checks passed. Fixtures verified promotion ordering and
 rejection of invalid signatures, mismatched digests, and untrusted refs.
 Repository review and the first live signed publication remain pending.
+
+## 2026-12-15 — Check host gateway and Podman helper syntax on pull requests
+
+Added both helper paths to validation. Python compilation, shell syntax and existing publication configuration tests passed locally. No image publication or host invocation.
+
+The pull request carries the signed change and hosted check results. Revert the merged change to restore the previous behavior.
