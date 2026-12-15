@@ -6,6 +6,7 @@ on:
       - '.github/workflows/**'
       - 'README.md'
       - 'tests/**'
+      - 'scripts/reo-image-host-*'
       - 'scripts/reo-image-sources.sh'
       - 'scripts/sign-reo-images.sh'
   workflow_dispatch:
@@ -22,6 +23,11 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+
+      - name: Check host helper syntax without invoking the gateway
+        run: |
+          bash -n scripts/reo-image-host-podman.sh
+          python3 -m py_compile scripts/reo-image-host-gateway.py
 
       - name: Validate public publication configuration
         run: bash tests/validate-publication-configuration.sh
