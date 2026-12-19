@@ -22,3 +22,9 @@ Repository review and the first live signed publication remain pending.
 Added both helper paths to validation. Python compilation, shell syntax and existing publication configuration tests passed locally. No image publication or host invocation.
 
 The pull request carries the signed change and hosted check results. Revert the merged change to restore the previous behavior.
+
+## Bound publication validation and discard checkout credentials · December 18, 2026
+
+Set a ten-minute limit for configuration validation. Preserve full history and disable persisted credentials. The publication validation script passed locally. No publication job changed.
+
+Actionlint and diff checks passed. Revert through a reviewed change if validation regresses.
